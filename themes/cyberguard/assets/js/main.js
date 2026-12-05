@@ -29,6 +29,8 @@ document.addEventListener('DOMContentLoaded', function() {
     // Initialize portfolio carousel
     initPortfolioCarousel();
 
+    initLiquidGlass();
+
     // Track language switches for analytics
     const langButtons = document.querySelectorAll('.btn-lang');
     langButtons.forEach(button => {
@@ -527,4 +529,226 @@ function createSpotlightStory(element) {
             cards.forEach((card, i) => card.classList.toggle('is-lit', i === current && t - current * beat < beat * 0.75));
         }
     };
+}
+
+/*!
+ * Liquid glass refraction. The field is a port of the fragment shader in
+ * liquid-glass-js (https://github.com/dashersw/liquid-glass-js), Copyright (c)
+ * 2025 Armagan Amcalar, MIT. Permission is hereby granted, free of charge, to
+ * any person obtaining a copy of that software to deal in it without
+ * restriction, provided this notice travels with it; it is provided "as is",
+ * without warranty of any kind.
+ *
+ * Each surface gets a displacement map baked for its size and consumed through
+ * `backdrop-filter: url(#…)` via the --glass-filter custom property. Only
+ * Chromium renders SVG-referenced backdrop filters; Safari parses them and
+ * paints nothing, so other engines keep the stylesheet's blur fallback.
+ */
+const glassSurfaces = [
+    ['.header-inner', { blurRadius: 10 }],
+    ['.hero-caption', { blurRadius: 12 }],
+    ['.service-card, .certification-card, .portfolio-card, .publication-card, .audit-step-body, .audit-list, .audit-proof, .contact-info, .contact-cta-card, .site-footer .container', {}]
+];
+
+const glassPreset = {
+    edgeIntensity: 0.015,
+    rimIntensity: 0.028,
+    edgeDistance: 0.5,
+    rimDistance: 1.7,
+    cornerBoost: 0.06,
+    rippleEffect: 0.26,
+    blurRadius: 2,
+    saturate: 1.25
+};
+
+function initLiquidGlass() {
+    const brands = navigator.userAgentData && navigator.userAgentData.brands;
+    const isChromium = brands
+        ? brands.some(b => /Chromium|Google Chrome|Microsoft Edge/i.test(b.brand))
+        : /Chrome\//.test(navigator.userAgent);
+    if (!isChromium || !window.ResizeObserver) return;
+
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const filters = new Map();
+    const surfaces = new Map();
+    const pending = new Set();
+    let defs = null;
+    let nextId = 0;
+    let frame = 0;
+
+    const release = surface => {
+        const entry = surface.key && filters.get(surface.key);
+        surface.key = null;
+        if (entry && --entry.refs <= 0) {
+            filters.delete(entry.key);
+            entry.node.remove();
+        }
+    };
+
+    const acquire = (key, w, h, radius, config) => {
+        let entry = filters.get(key);
+        if (entry && entry.node.isConnected) {
+            entry.refs++;
+            return entry;
+        }
+
+        const map = bakeGlassMap(w, h, radius, window.innerWidth, window.innerHeight, config);
+        const margin = map.scale / 2 + 3 * config.blurRadius * 0.35;
+        const node = document.createElementNS(svgNs, 'filter');
+        node.id = 'liquid-glass-' + nextId++;
+        node.setAttribute('x', -margin / w * 100 + '%');
+        node.setAttribute('y', -margin / h * 100 + '%');
+        node.setAttribute('width', 100 + 2 * margin / w * 100 + '%');
+        node.setAttribute('height', 100 + 2 * margin / h * 100 + '%');
+        node.setAttribute('color-interpolation-filters', 'sRGB');
+        node.innerHTML =
+            '<feImage href="' + map.url + '" x="0" y="0" width="' + w + '" height="' + h + '" preserveAspectRatio="none" result="map"/>' +
+            '<feDisplacementMap in="SourceGraphic" in2="map" scale="' + map.scale + '" xChannelSelector="R" yChannelSelector="G"/>' +
+            '<feGaussianBlur stdDeviation="' + config.blurRadius * 0.35 + '"/>' +
+            '<feColorMatrix type="saturate" values="' + config.saturate + '"/>';
+
+        if (!defs || !defs.isConnected) {
+            const svg = document.createElementNS(svgNs, 'svg');
+            svg.setAttribute('width', '0');
+            svg.setAttribute('height', '0');
+            svg.setAttribute('aria-hidden', 'true');
+            svg.style.position = 'fixed';
+            defs = document.createElementNS(svgNs, 'defs');
+            svg.appendChild(defs);
+            document.body.appendChild(svg);
+        }
+        defs.appendChild(node);
+
+        entry = { key, node, refs: 1 };
+        filters.set(key, entry);
+        return entry;
+    };
+
+    const rebuild = element => {
+        const surface = surfaces.get(element);
+        if (!surface) return;
+        if (!element.isConnected) {
+            release(surface);
+            surfaces.delete(element);
+            resizeObserver.unobserve(element);
+            return;
+        }
+
+        const w = element.offsetWidth;
+        const h = element.offsetHeight;
+        if (w < 2 || h < 2) return;
+
+        const computed = getComputedStyle(element).borderTopLeftRadius;
+        const radius = Math.min(parseFloat(computed) * (computed.endsWith('%') ? Math.min(w, h) / 100 : 1) || 0, Math.min(w, h) / 2);
+        const key = [w, h, radius, window.innerWidth, window.innerHeight, JSON.stringify(surface.config)].join('|');
+        if (key === surface.key) return;
+
+        release(surface);
+        const entry = acquire(key, w, h, radius, surface.config);
+        surface.key = key;
+        element.style.setProperty('--glass-filter', 'url(#' + entry.node.id + ')');
+    };
+
+    const schedule = element => {
+        pending.add(element);
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+            frame = 0;
+            pending.forEach(rebuild);
+            pending.clear();
+        });
+    };
+
+    const resizeObserver = new ResizeObserver(entries => entries.forEach(entry => schedule(entry.target)));
+
+    const visibility = new IntersectionObserver((entries, observer) => {
+        entries.filter(entry => entry.isIntersecting).forEach(entry => {
+            observer.unobserve(entry.target);
+            surfaces.get(entry.target).attached = true;
+            resizeObserver.observe(entry.target);
+        });
+    }, { rootMargin: '400px 0px' });
+
+    glassSurfaces.forEach(([selector, config]) => {
+        document.querySelectorAll(selector).forEach(element => {
+            surfaces.set(element, { config: Object.assign({}, glassPreset, config), key: null, attached: false });
+            visibility.observe(element);
+        });
+    });
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            surfaces.forEach((surface, element) => {
+                if (surface.attached) schedule(element);
+            });
+        }, 180);
+    }, { passive: true });
+}
+
+/**
+ * Bake the refraction field into a displacement map: R/G carry the x/y sample
+ * offset around neutral, scaled so the extremes span feDisplacementMap's scale.
+ * Rendered at up to 2x so the 1-2px rim band survives feImage resampling.
+ */
+function bakeGlassMap(w, h, radius, pageW, pageH, config) {
+    const ss = Math.max(0.25, Math.min(2, 1400 / Math.max(w, h)));
+    const bw = Math.max(1, Math.round(w * ss));
+    const bh = Math.max(1, Math.round(h * ss));
+    const r = radius * ss;
+    const minDim = Math.min(w, h);
+    const dx = new Float32Array(bw * bh);
+    const dy = new Float32Array(bw * bh);
+    let maxAbs = 0;
+
+    for (let py = 0; py < bh; py++) {
+        for (let px = 0; px < bw; px++) {
+            const cx = (px + 0.5) / bw;
+            const cy = (py + 0.5) / bh;
+
+            const tx = Math.abs(px + 0.5 - bw / 2) - (bw / 2 - r);
+            const ty = Math.abs(py + 0.5 - bh / 2) - (bh / 2 - r);
+            const outside = Math.hypot(Math.max(tx, 0), Math.max(ty, 0));
+            const inside = Math.min(Math.max(tx, ty), 0);
+            const distPx = Math.max(-(outside + inside - r), 0) / ss;
+
+            const rimFall = Math.exp(-distPx * config.rimDistance);
+            const total = Math.exp(-distPx * config.edgeDistance) * config.edgeIntensity + rimFall * config.rimIntensity;
+
+            let nx = cx - 0.5;
+            let ny = cy - 0.5;
+            const len = Math.hypot(nx, ny);
+            if (len > 0) {
+                nx /= len;
+                ny /= len;
+            }
+
+            const corner = Math.exp(-Math.max(Math.min(cx, 1 - cx), Math.min(cy, 1 - cy)) * minDim * 0.3) * config.cornerBoost;
+            const ripple = Math.sin(distPx / minDim * 25) * config.rippleEffect * rimFall;
+
+            const i = py * bw + px;
+            dx[i] = (nx * (total + corner) - ny * ripple) * pageW;
+            dy[i] = (ny * (total + corner) + nx * ripple) * pageH;
+            maxAbs = Math.max(maxAbs, Math.abs(dx[i]), Math.abs(dy[i]));
+        }
+    }
+
+    const scale = Math.max(maxAbs * 2, 1e-4);
+    const bias = scale * (128 / 255 - 0.5);
+    const byte = v => Math.max(0, Math.min(255, Math.round(255 * (0.5 + (v - bias) / scale))));
+    const canvas = document.createElement('canvas');
+    canvas.width = bw;
+    canvas.height = bh;
+    const context = canvas.getContext('2d');
+    const image = context.createImageData(bw, bh);
+    for (let i = 0; i < bw * bh; i++) {
+        image.data[i * 4] = byte(dx[i]);
+        image.data[i * 4 + 1] = byte(dy[i]);
+        image.data[i * 4 + 2] = 128;
+        image.data[i * 4 + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+
+    return { url: canvas.toDataURL('image/png'), scale };
 }
