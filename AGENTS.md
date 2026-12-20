@@ -98,7 +98,7 @@ Do not use `npm run format` for a focused task because it rewrites many file typ
 
 ## Validation checklist
 
-1. Run `npm run build` with Hugo Extended 0.168.0 and confirm that it completes without warnings or errors.
+1. Run `npm run build` with Hugo Extended and confirm that it completes without warnings or errors.
 2. For template, content, or localization changes, inspect both the English `/` output and Russian `/ru/` output.
 3. For UI changes, check desktop and mobile layouts, light and dark themes, keyboard interaction, and the browser console.
 4. For data or asset changes, verify referenced files and links and confirm ordering in the rendered section.
